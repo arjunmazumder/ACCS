@@ -244,8 +244,8 @@ class HybridFulfillmentAndPathaoTestCase(TestCase):
         self.assertEqual(dispatch_resp.status_code, status.HTTP_200_OK)
         
         order.refresh_from_db()
-        self.assertTrue(bool(order.pathao_consignment_id))
-        self.assertTrue(bool(order.pathao_tracking_code))
+        self.assertTrue(bool(order.courier_consignment_id))
+        self.assertTrue(bool(order.courier_tracking_code))
 
         # 5. Live Tracking
         track_resp = self.client.get(f'/api/orders/admin/orders/{order.id}/track-pathao/')
@@ -254,14 +254,24 @@ class HybridFulfillmentAndPathaoTestCase(TestCase):
         # 6. Webhook Status Event
         self.client.credentials() # Unauthenticated public webhook
         webhook_payload = {
-            'consignment_id': order.pathao_consignment_id,
+            'consignment_id': order.courier_consignment_id,
             'order_status': 'Delivered'
         }
-        wh_resp = self.client.post('/api/orders/webhooks/pathao/', webhook_payload, format='json')
+        import hashlib, hmac, json
+        from django.test import override_settings
+        body = json.dumps(webhook_payload)
+        # Without a configured secret the webhook is refused
+        refused = self.client.post('/api/orders/webhooks/pathao/', body, content_type='application/json')
+        self.assertEqual(refused.status_code, status.HTTP_401_UNAUTHORIZED)
+        with override_settings(PATHAO_WEBHOOK_SECRET='test-secret'):
+            bad = self.client.post('/api/orders/webhooks/pathao/', body, content_type='application/json', HTTP_X_PATHAO_SIGNATURE='nope')
+            self.assertEqual(bad.status_code, status.HTTP_401_UNAUTHORIZED)
+            sig = hmac.new(b'test-secret', body.encode(), hashlib.sha256).hexdigest()
+            wh_resp = self.client.post('/api/orders/webhooks/pathao/', body, content_type='application/json', HTTP_X_PATHAO_SIGNATURE=sig)
         self.assertEqual(wh_resp.status_code, status.HTTP_200_OK)
 
         order.refresh_from_db()
-        self.assertEqual(order.pathao_order_status, 'Delivered')
+        self.assertEqual(order.courier_status, 'Delivered')
         self.assertEqual(order.payment_status, 'PAID')
 
     def test_low_stock_endpoint(self):

@@ -51,8 +51,9 @@ class OrderItemSerializer(serializers.ModelSerializer):
     
     class Meta:
         model = OrderItem
-        fields = ['id', 'order', 'product', 'product_name', 'product_details', 'shop', 'shop_name', 'quantity', 'unit_price', 'subtotal_price', 'vendor_order']
-        read_only_fields = ['order', 'shop']
+        fields = ['id', 'order', 'product', 'product_name', 'product_details', 'shop', 'shop_name', 'quantity', 'unit_price', 'subtotal_price', 'vendor_order',
+                  'collected_qty', 'cancelled_qty', 'cancel_reason']
+        read_only_fields = ['order', 'shop', 'collected_qty', 'cancelled_qty', 'cancel_reason']
 
     def get_subtotal_price(self, obj):
         return obj.quantity * obj.unit_price
@@ -80,6 +81,7 @@ class VendorOrderSerializer(serializers.ModelSerializer):
             'grand_total',
             'is_restocked',
             'restocked_at',
+            'hub_received_at',
             'created_at',
             'updated_at',
             'vendor_details',
@@ -95,7 +97,8 @@ class VendorOrderSerializer(serializers.ModelSerializer):
             "shop_name": shop.shop_name,
             "shop_address": shop.shop_address,
             "contact_email": shop.contact_email,
-            "owner_phone": shop.user.phone_number
+            "owner_phone": shop.user.phone_number,
+            "is_central": shop.is_central,
         }
 
     def get_buyer_details(self, obj):
@@ -119,7 +122,11 @@ class OrderSerializer(serializers.ModelSerializer):
     vendor_orders = VendorOrderSerializer(many=True, read_only=True)
     delivery_charge_breakdown = serializers.SerializerMethodField()
     grand_total = serializers.SerializerMethodField()
-    
+    courier_name = serializers.CharField(source='get_courier_display', read_only=True, default=None)
+    handover_reference = serializers.CharField(source='handover.reference', read_only=True, default=None)
+    courier_paid_on = serializers.DateField(source='courier_payment.date', read_only=True, default=None)
+    hub = serializers.SerializerMethodField()
+
     class Meta:
         model = Order
         fields = [
@@ -133,6 +140,7 @@ class OrderSerializer(serializers.ModelSerializer):
             'total_delivery_charge',
             'discount_amount',
             'coupon_code',
+            'item_refund',
             'grand_total',
             'source',
             'landing_page',
@@ -154,12 +162,19 @@ class OrderSerializer(serializers.ModelSerializer):
             'pickup_city',
             'pickup_city_name',
             
-            # 4. Pathao Courier Details
+            # 4. Courier Details (Pathao / Steadfast)
+            'courier',
+            'courier_name',
+            'dispatched_at',
+            'handed_over_at',
+            'handover_reference',
+            'courier_paid_on',
+            'hub',
             'pathao_store_id',
-            'pathao_consignment_id',
-            'pathao_tracking_code',
-            'pathao_order_status',
-            'pathao_delivery_fee',
+            'courier_consignment_id',
+            'courier_tracking_code',
+            'courier_status',
+            'courier_fee',
             'pathao_recipient_city_id',
             'pathao_recipient_zone_id',
             'pathao_recipient_area_id',
@@ -180,10 +195,16 @@ class OrderSerializer(serializers.ModelSerializer):
         read_only_fields = [
             'buyer', 'order_number', 'total_amount', 'total_delivery_charge', 
             'fulfillment_type', 'status', 'payment_status', 'rejection_reason',
-            'pathao_consignment_id', 'pathao_tracking_code', 'pathao_delivery_fee',
-            'pathao_order_status', 'is_restocked', 'restocked_at', 'created_at', 'updated_at',
-            'discount_amount', 'coupon_code', 'source', 'landing_page'
+            'courier_consignment_id', 'courier_tracking_code', 'courier_fee',
+            'courier_status', 'is_restocked', 'restocked_at', 'created_at', 'updated_at',
+            'courier', 'dispatched_at', 'handed_over_at',
+            'discount_amount', 'coupon_code', 'source', 'landing_page', 'item_refund'
         ]
+
+    def get_hub(self, obj):
+        """Multi-vendor orders: how many vendors' items have reached the hub."""
+        from couriers.services import hub_progress
+        return hub_progress(obj)
 
     def get_delivery_charge_breakdown(self, obj):
         breakdown = []

@@ -72,18 +72,19 @@ class OrderMoney:
         self.delivered = o.status == 'DELIVERED'
         self.closed = o.status in CLOSED
         # The courier charges for every parcel it carried, delivered or returned
-        self.dispatched = bool(o.pathao_consignment_id) or self.delivered
+        self.dispatched = bool(o.courier_consignment_id) or self.delivered
         self.in_transit = self.dispatched and not self.delivered and not self.closed
-        fee = money(o.pathao_delivery_fee) or self.delivery
+        fee = money(o.courier_fee) or self.delivery
         # Charged once the parcel is delivered or comes back; nothing yet while it is on the way
         self.courier_fee = fee if (self.dispatched and not self.in_transit) else ZERO
         self.cash_collected = self.paid_by_customer if (self.delivered and o.payment_method == 'COD') else ZERO
         self.cod_fee = money(self.cash_collected * fees.courier_cod_fee_percent / 100)
-        self.online_paid = self.paid_by_customer if (o.payment_method == 'ONLINE' and o.payment_status == 'PAID') else ZERO
+        # Includes items cancelled after they were paid for (that part is owed back)
+        self.online_paid = money(self.paid_by_customer + money(o.item_refund)) if (o.payment_method == 'ONLINE' and o.payment_status == 'PAID') else ZERO
         self.gateway_fee = money(self.online_paid * fees.gateway_fee_percent / 100)
         # Courier pays out the cash it collected minus its charges (charges for prepaid parcels too)
         self.courier_net = money(self.cash_collected - self.courier_fee - self.cod_fee)
-        self.refund_due = self.online_paid if self.closed else ZERO
+        self.refund_due = self.online_paid if self.closed else (money(o.item_refund) if self.online_paid else ZERO)
 
     @property
     def platform_net(self):
@@ -98,7 +99,7 @@ class OrderMoney:
             'order_number': o.order_number,
             'date': timezone.localtime(o.created_at).date().isoformat(),
             'status': o.status,
-            'courier_status': o.pathao_order_status,
+            'courier_status': o.courier_status,
             'payment_method': o.payment_method,
             'payment_status': o.payment_status,
             'buyer': (o.buyer.full_name or o.buyer.phone_number) if o.buyer_id else '',
@@ -324,7 +325,7 @@ def build_report(params):
         refunded[order_id] += amount
     closed_all = [m for m in all_orders if m.closed]
     refund_rows = []
-    for m in closed_all:
+    for m in (m for m in all_orders if m.closed or m.refund_due):
         row = m.row()
         row['refund_due'] = m.refund_due
         row['refunded'] = money(refunded.get(m.order.id, ZERO))
@@ -338,7 +339,7 @@ def build_report(params):
             'rejected': sum(1 for m in closed_all if m.order.status == 'REJECTED'),
             'value': _sum(closed_all, 'paid_by_customer'),
             'return_courier_fees': _sum([m for m in closed_all if m.dispatched], 'courier_fee'),
-            'refund_due': _sum(closed_all, 'refund_due'),
+            'refund_due': _sum(all_orders, 'refund_due'),
             'refunded': money(sum(refunded.values(), ZERO)),
             'refund_outstanding': money(sum((r['refund_outstanding'] for r in refund_rows), ZERO)),
             'awaiting_restock': sum(1 for m in closed_all if not m.order.is_restocked and len(m.order.vendor_orders.all()) > 0),

@@ -26,6 +26,40 @@ def is_admin(user):
         return True
     return False
 
+# A vendor may change these on a live product without another review
+NO_REVIEW_FIELDS = {'stock_quantity', 'low_stock_threshold', 'moq', 'is_active'}
+
+
+def needs_review(product, data):
+    """True when a vendor's edit changes anything shoppers rely on (title, price, photos, description...)."""
+    def plain(value):
+        if isinstance(value, str):
+            return value.replace('\r\n', '\n').strip()
+        if hasattr(value, 'replace') and hasattr(value, 'minute'):
+            return value.replace(second=0, microsecond=0)  # the form works in minutes
+        return '' if value is None else value
+
+    no_discount = product.discount_type == 'NONE' and data.get('discount_type', 'NONE') == 'NONE'
+    for field, value in data.items():
+        if field in NO_REVIEW_FIELDS or (no_discount and field.startswith('discount_')):
+            continue
+        if field == 'uploaded_images':
+            changed = bool(value)
+        elif field == 'preview_pdf':
+            changed = bool(value) or bool(product.preview_pdf)
+        else:
+            changed = plain(value) != plain(getattr(product, field))
+        if changed:
+            return True
+    return False
+
+
+def send_to_review(user, *products):
+    """A vendor changed the photos of these products: live ones wait for approval again."""
+    if not is_admin(user):
+        Product.objects.filter(pk__in=[p.pk for p in products], approval_status='APPROVED').update(approval_status='PENDING')
+
+
 class IsProductOwnerOrReadOnly(AdminBypassPermission):
     """
     Anyone can read. Writes require a vendor with a shop profile (or admin).
@@ -281,11 +315,8 @@ class ProductViewSet(viewsets.ModelViewSet):
             # Products created by Superadmin / Staff / Admin are automatically APPROVED and published directly
             serializer.save(shop=shop, approval_status='APPROVED')
         elif hasattr(user, 'vendor_shop_profile'):
-            # If vendor has special auto-approval permission granted by superadmin
-            if user.has_perm('products.can_auto_approve_product'):
-                serializer.save(shop=user.vendor_shop_profile, approval_status='APPROVED')
-            else:
-                serializer.save(shop=user.vendor_shop_profile, approval_status='PENDING')
+            # Every vendor product waits for an admin's approval
+            serializer.save(shop=user.vendor_shop_profile, approval_status='PENDING')
         else:
             raise exceptions.PermissionDenied("Only registered vendors with a shop profile or admins can create products.")
 
@@ -295,6 +326,8 @@ class ProductViewSet(viewsets.ModelViewSet):
         if not is_admin(user) and instance.approval_status == 'REJECTED':
             # A corrected product goes back into the admin review queue
             serializer.save(approval_status='PENDING', rejection_reason=None)
+        elif not is_admin(user) and instance.approval_status == 'APPROVED' and needs_review(instance, serializer.validated_data):
+            serializer.save(approval_status='PENDING')
         else:
             serializer.save()
 
@@ -354,17 +387,28 @@ class ProductImageViewSet(viewsets.ModelViewSet):
         image = serializer.save()
         if image.is_primary:
             ProductImage.objects.filter(product=image.product).exclude(id=image.id).update(is_primary=False)
+        send_to_review(self.request.user, product)
 
     def perform_update(self, serializer):
+        old = serializer.instance.product
+        target = serializer.validated_data.get('product', old)
+        if target != old and not is_admin(self.request.user) and target.shop.user_id != self.request.user.id:
+            raise exceptions.PermissionDenied("You can only add images to your own products.")
         image = serializer.save()
         if image.is_primary:
             ProductImage.objects.filter(product=image.product).exclude(id=image.id).update(is_primary=False)
+        send_to_review(self.request.user, old, target)
+
+    def perform_destroy(self, instance):
+        product = instance.product
+        instance.delete()
+        send_to_review(self.request.user, product)
 
 
 def _has_bought(user, product_id):
     from orders.models import OrderItem
     return OrderItem.objects.filter(
-        order__buyer=user, product_id=product_id, order__status__in=['APPROVED', 'DELIVERED'],
+        order__buyer=user, product_id=product_id, quantity__gt=0, order__status__in=['APPROVED', 'DELIVERED'],
     ).exists()
 
 

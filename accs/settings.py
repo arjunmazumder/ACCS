@@ -58,6 +58,7 @@ INSTALLED_APPS = [
     'wallets',
     'marketing',
     'finance',
+    'couriers',
     'django_filters',
 ]
 
@@ -213,6 +214,12 @@ SUPERADMIN_LOGIN_OTP = os.environ.get('SUPERADMIN_LOGIN_OTP', 'True').lower() in
 import sys
 if 'test' in sys.argv:
     AUTOMAS_SMS_API_KEY = ''
+
+# Steadfast Courier API (simulation mode while the keys are empty)
+STEADFAST_BASE_URL = os.environ.get('STEADFAST_BASE_URL', 'https://portal.packzy.com/api/v1')
+STEADFAST_API_KEY = os.environ.get('STEADFAST_API_KEY', '')
+STEADFAST_SECRET_KEY = os.environ.get('STEADFAST_SECRET_KEY', '')
+STEADFAST_WEBHOOK_TOKEN = os.environ.get('STEADFAST_WEBHOOK_TOKEN', '')
 
 # Pathao Courier API Settings
 PATHAO_BASE_URL = os.environ.get('PATHAO_BASE_URL', 'https://courier-api-sandbox.pathao.com')

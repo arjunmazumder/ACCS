@@ -293,9 +293,14 @@ class OrderViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['get'], url_path='track')
     def track(self, request, pk=None):
         order = self.get_object()
-        if not order.pathao_consignment_id:
+        if not order.courier_consignment_id:
             return Response({"error": "This order has not been handed over to the courier yet."}, status=status.HTTP_400_BAD_REQUEST)
-        return Response(PathaoService().track_consignment(order.pathao_consignment_id))
+        from couriers.providers import CourierError, get_provider
+        try:
+            info = get_provider(order.courier or 'PATHAO').track(order)
+        except CourierError as exc:
+            return Response({"error": str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
+        return Response({"type": "success", "data": {"consignment_id": order.courier_consignment_id, "order_status": info.get('status'), "history": info.get('history', [])}})
 
 @extend_schema(tags=['Orders'])
 class AdminOrderViewSet(viewsets.ReadOnlyModelViewSet):
@@ -304,8 +309,22 @@ class AdminOrderViewSet(viewsets.ReadOnlyModelViewSet):
     permission_classes = [IsAdminOrSuperAdmin]
     action_permission_models = {'commissions': OrderCommission}
     filter_backends = [DjangoFilterBackend, SearchFilter]
-    filterset_fields = ['status', 'payment_status', 'payment_method', 'fulfillment_type']
-    search_fields = ['order_number', 'buyer__phone_number', 'contact_phone']
+    filterset_fields = ['status', 'payment_status', 'payment_method', 'fulfillment_type', 'courier']
+    search_fields = ['order_number', 'buyer__phone_number', 'contact_phone', 'courier_consignment_id', 'courier_tracking_code']
+
+    def get_queryset(self):
+        """Extra filters: needs_collection=1 (hub orders waiting for vendor items), dispatched=0|1."""
+        from couriers.services import needs_collection_q
+        qs = Order.objects.select_related('buyer', 'buyer_city', 'pickup_city', 'handover', 'courier_payment').prefetch_related(
+            'items', 'vendor_orders__vendor_shop__user', 'vendor_orders__vendor_order_items').order_by('-created_at')
+        p = self.request.query_params
+        if p.get('needs_collection') in ('1', 'true'):
+            qs = qs.filter(needs_collection_q())
+        if p.get('dispatched') in ('0', 'false'):
+            qs = qs.filter(courier_consignment_id__isnull=True)
+        elif p.get('dispatched') in ('1', 'true'):
+            qs = qs.filter(courier_consignment_id__isnull=False)
+        return qs
 
     @extend_schema(
         summary="Approve Order (Creates VendorOrders, reserves stock, debits commission, optional pickup & delivery overrides)",
@@ -378,46 +397,16 @@ class AdminOrderViewSet(viewsets.ReadOnlyModelViewSet):
     )
     @action(detail=True, methods=['post'], url_path='dispatch-pathao')
     def dispatch_pathao(self, request, pk=None):
+        from couriers.services import dispatch_orders
         order = self.get_object()
-        if order.status not in ['APPROVED']:
-            return Response({"error": "Only approved orders can be dispatched to Pathao."}, status=status.HTTP_400_BAD_REQUEST)
-        
-        serializer = PathaoDispatchSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        vdata = serializer.validated_data
-
-        pathao = PathaoService()
-        result = pathao.create_consignment(
-            order=order,
-            store_id=vdata.get('store_id'),
-            item_quantity=vdata.get('item_quantity', 1),
-            item_weight=vdata.get('item_weight', 0.5),
-            item_description=vdata.get('item_description'),
-            special_instruction=vdata.get('special_instruction')
-        )
-
-        if "error" in result:
-            return Response({"error": "Pathao dispatch failed", "details": result["error"]}, status=status.HTTP_400_BAD_REQUEST)
-
-        data = result.get('data', {})
-        consignment_id = data.get('consignment_id')
-        tracking_code = data.get('tracking_code')
-        order_status = data.get('order_status', 'Pickup_Pending')
-        delivery_fee = data.get('delivery_fee', 0.0)
-
-        if consignment_id:
-            order.pathao_consignment_id = consignment_id
-        if tracking_code:
-            order.pathao_tracking_code = tracking_code
-        if order_status:
-            order.pathao_order_status = order_status
-        if delivery_fee:
-            order.pathao_delivery_fee = Decimal(str(delivery_fee))
-        order.save(update_fields=['pathao_consignment_id', 'pathao_tracking_code', 'pathao_order_status', 'pathao_delivery_fee', 'updated_at'])
-
+        courier = str(request.data.get('courier') or 'PATHAO').upper()
+        result = dispatch_orders([order.id], courier)[0]
+        if not result['ok']:
+            return Response({"error": result['error']}, status=status.HTTP_400_BAD_REQUEST)
+        order.refresh_from_db()
         return Response({
-            "message": "Order dispatched to Pathao successfully",
-            "pathao_data": data,
+            "message": f"Order dispatched to {order.get_courier_display()}",
+            "result": result,
             "order": OrderSerializer(order).data
         }, status=status.HTTP_200_OK)
 
@@ -425,24 +414,29 @@ class AdminOrderViewSet(viewsets.ReadOnlyModelViewSet):
     @action(detail=True, methods=['get'], url_path='track-pathao')
     def track_pathao(self, request, pk=None):
         order = self.get_object()
-        if not order.pathao_consignment_id:
+        if not order.courier_consignment_id:
             return Response({"error": "This order has not been dispatched to Pathao yet."}, status=status.HTTP_400_BAD_REQUEST)
         
-        pathao = PathaoService()
-        tracking_info = pathao.track_consignment(order.pathao_consignment_id)
-        return Response(tracking_info)
+        from couriers.providers import CourierError, get_provider
+        try:
+            info = get_provider(order.courier or 'PATHAO').track(order)
+        except CourierError as exc:
+            return Response({"error": str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
+        return Response({"type": "success", "data": {"consignment_id": order.courier_consignment_id, "order_status": info.get('status'), "history": info.get('history', [])}})
 
     @extend_schema(summary="1-Click Pathao Delivery Simulator (No typing needed)", request=None)
     @action(detail=True, methods=['post'], url_path='simulate-delivery')
     def simulate_delivery(self, request, pk=None):
+        from couriers.providers import apply_status
         order = self.get_object()
-        order.status = 'DELIVERED'
-        order.pathao_order_status = 'Delivered'
-        order.payment_status = 'PAID'
-        order.vendor_orders.filter(status__in=['PENDING', 'PROCESSING', 'PACKED', 'SHIPPED']).update(status='DELIVERED')
-        order.save(update_fields=['status', 'pathao_order_status', 'payment_status', 'updated_at'])
+        if order.status != 'APPROVED':
+            return Response({"error": "Only approved orders can be marked delivered."}, status=status.HTTP_400_BAD_REQUEST)
+        if not order.handed_over_at:
+            order.handed_over_at = timezone.now()
+            order.save(update_fields=['handed_over_at'])
+        apply_status(order, 'Delivered')
         return Response({
-            "message": "Order successfully marked as DELIVERED and PAID (Simulated Pathao Webhook)",
+            "message": "Order marked as delivered and paid (simulated courier update)",
             "order": OrderSerializer(order).data
         }, status=status.HTTP_200_OK)
 
@@ -458,7 +452,7 @@ class AdminOrderViewSet(viewsets.ReadOnlyModelViewSet):
             return Response({"error": "Order items have already been restocked."}, status=status.HTTP_400_BAD_REQUEST)
 
         valid_statuses = ['REJECTED', 'CANCELLED', 'RETURNED']
-        pathao_returned = (order.pathao_order_status or '').lower() in ['returned', 'cancelled']
+        pathao_returned = (order.courier_status or '').lower() in ['returned', 'cancelled']
 
         if order.status not in valid_statuses and not pathao_returned:
             return Response({
@@ -532,14 +526,14 @@ class AdminOrderViewSet(viewsets.ReadOnlyModelViewSet):
     @action(detail=False, methods=['get'], url_path='courier-summary')
     def courier_summary(self, request):
         in_transit = Order.objects.filter(
-            Q(pathao_order_status__in=['Pickup_Pending', 'In_Transit']) |
-            (Q(status='APPROVED') & Q(pathao_consignment_id__isnull=False) & ~Q(pathao_order_status__in=['Delivered', 'Returned', 'Cancelled']))
+            Q(courier_status__in=['Pickup_Pending', 'In_Transit']) |
+            (Q(status='APPROVED') & Q(courier_consignment_id__isnull=False) & ~Q(courier_status__in=['Delivered', 'Returned', 'Cancelled']))
         ).count()
-        delivered = Order.objects.filter(Q(status='DELIVERED') | Q(pathao_order_status='Delivered')).count()
-        returned = Order.objects.filter(Q(status='RETURNED') | Q(pathao_order_status='Returned')).count()
-        cancelled = Order.objects.filter(Q(status__in=['CANCELLED', 'REJECTED']) | Q(pathao_order_status='Cancelled')).count()
+        delivered = Order.objects.filter(Q(status='DELIVERED') | Q(courier_status='Delivered')).count()
+        returned = Order.objects.filter(Q(status='RETURNED') | Q(courier_status='Returned')).count()
+        cancelled = Order.objects.filter(Q(status__in=['CANCELLED', 'REJECTED']) | Q(courier_status='Cancelled')).count()
         pending_restock = Order.objects.filter(
-            Q(status__in=['CANCELLED', 'RETURNED', 'REJECTED']) | Q(pathao_order_status__in=['Returned', 'Cancelled']),
+            Q(status__in=['CANCELLED', 'RETURNED', 'REJECTED']) | Q(courier_status__in=['Returned', 'Cancelled']),
             is_restocked=False,
             vendor_orders__isnull=False
         ).distinct().count()
@@ -592,6 +586,21 @@ class VendorOrderViewSet(viewsets.ReadOnlyModelViewSet):
         serializer.is_valid(raise_exception=True)
         new_status = serializer.validated_data['status']
 
+        if not is_admin(user):
+            # Vendors prepare or cancel. Shipped, delivered and returned come from the courier.
+            parent = vendor_order.parent_order
+            problem = None
+            if new_status not in ('PROCESSING', 'PACKED', 'CANCELLED'):
+                problem = 'This status is set automatically when the courier updates the parcel.'
+            elif vendor_order.status not in ('PROCESSING', 'PACKED') or parent.status != 'APPROVED':
+                problem = f'This order is already {vendor_order.get_status_display().lower()}.' if parent.status == 'APPROVED' else 'This order is closed.'
+            elif parent.courier_consignment_id:
+                problem = 'This order is already with the courier.'
+            elif vendor_order.hub_received_at:
+                problem = 'These items are already at the ACCS hub.'
+            if problem:
+                return Response({"error": problem}, status=status.HTTP_400_BAD_REQUEST)
+
         vendor_order.status = new_status
         vendor_order.save(update_fields=['status', 'updated_at'])
         return Response(self.get_serializer(vendor_order).data)
@@ -613,7 +622,7 @@ class VendorOrderViewSet(viewsets.ReadOnlyModelViewSet):
             return Response({"error": "This vendor order has already been restocked."}, status=status.HTTP_400_BAD_REQUEST)
 
         valid_statuses = ['CANCELLED', 'RETURNED']
-        parent_returned = (vendor_order.parent_order.pathao_order_status or '').lower() in ['returned', 'cancelled']
+        parent_returned = (vendor_order.parent_order.courier_status or '').lower() in ['returned', 'cancelled']
 
         if vendor_order.status not in valid_statuses and not parent_returned:
             return Response({
@@ -771,32 +780,19 @@ class PathaoWebhookAPIView(views.APIView):
         if not pathao.verify_webhook_signature(raw_body, signature):
             return Response({"error": "Invalid signature"}, status=status.HTTP_401_UNAUTHORIZED)
 
+        from couriers.providers import apply_status
         data = request.data
         consignment_id = data.get('consignment_id')
         merchant_order_id = data.get('merchant_order_id')
-        event_status = data.get('order_status') or data.get('status')
+        event_status = data.get('order_status') or data.get('status') or data.get('event')
 
         order = None
         if consignment_id:
-            order = Order.objects.filter(pathao_consignment_id=consignment_id).first()
+            order = Order.objects.filter(courier_consignment_id=consignment_id).first()
         if not order and merchant_order_id:
             order = Order.objects.filter(order_number=merchant_order_id).first()
-
         if order and event_status:
-            order.pathao_order_status = event_status
-            
-            # Map Pathao events to ACCS Order & VendorOrder statuses
-            normalized_status = str(event_status).lower()
-            if 'delivered' in normalized_status:
-                order.payment_status = 'PAID'
-                order.status = 'DELIVERED'
-                order.vendor_orders.filter(status__in=['PENDING', 'PROCESSING', 'PACKED', 'SHIPPED']).update(status='DELIVERED')
-            elif 'returned' in normalized_status:
-                order.vendor_orders.filter(status__in=['PENDING', 'PROCESSING', 'PACKED', 'SHIPPED']).update(status='CANCELLED')
-            elif 'in_transit' in normalized_status or 'picked_up' in normalized_status:
-                order.vendor_orders.filter(status__in=['PENDING', 'PROCESSING', 'PACKED']).update(status='SHIPPED')
-
-            order.save(update_fields=['status', 'pathao_order_status', 'payment_status', 'updated_at'])
+            apply_status(order, event_status, fee=data.get('delivery_fee'))
 
         return Response({"status": "acknowledged", "consignment_id": consignment_id}, status=status.HTTP_200_OK)
 

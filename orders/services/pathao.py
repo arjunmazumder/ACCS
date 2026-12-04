@@ -306,7 +306,7 @@ class PathaoService:
     def verify_webhook_signature(self, request_body, signature_header):
         """Verify HMAC SHA256 webhook signature from Pathao."""
         if not self.webhook_secret:
-            return True
+            return False  # no secret set: refuse, otherwise anyone could mark orders delivered
         if not signature_header:
             return False
 

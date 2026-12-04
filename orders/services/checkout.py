@@ -62,10 +62,11 @@ def place_order(*, buyer, lines, shipping_address, contact_phone, buyer_city=Non
     recipient_city_id = recipient_city_id or 1
     recipient_zone_id = recipient_zone_id or 101
 
-    # Hybrid fulfilment: one shop → direct pickup, several shops → central hub
+    # Hybrid fulfilment: one vendor → the courier picks up at that vendor; several shops, or the
+    # platform's own (central) stock → the parcel leaves from the central hub
     shops = list({p.shop for p, _, _ in priced if p.shop})
     hub = DeliveryCharge.objects.first()
-    if len(shops) <= 1:
+    if len(shops) <= 1 and not (shops and shops[0].is_central):
         fulfillment_type = 'DIRECT_VENDOR'
         shop = shops[0] if shops else None
         pickup_address = shop.shop_address if shop else (hub.hub_address if hub else 'Vendor Shop')

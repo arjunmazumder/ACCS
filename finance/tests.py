@@ -30,7 +30,7 @@ class FinanceReportTestCase(TestCase):
     def order(self, qty=2, method='COD', status='DELIVERED', paid=None, delivery=D('60'), discount=D('0'), fee=D('0'), consignment=True):
         o = Order.objects.create(buyer=self.buyer, shipping_address='x', contact_phone='017', total_amount=D('500') * qty,
                                  total_delivery_charge=delivery, discount_amount=discount, payment_method=method,
-                                 pathao_delivery_fee=fee, pathao_consignment_id='C1' if consignment else None)
+                                 courier_fee=fee, courier_consignment_id='C1' if consignment else None)
         OrderItem.objects.create(order=o, product=self.book, shop=self.shop, quantity=qty, unit_price=D('500'))
         o.status = 'APPROVED'
         o.save()  # creates commission records

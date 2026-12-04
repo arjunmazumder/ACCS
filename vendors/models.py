@@ -46,6 +46,7 @@ class ShopProfile(models.Model):
     total_reviews = models.IntegerField(default=0)
     admin_rating_adjustment = models.FloatField(default=0.0, help_text="Manual rating adjustment by admin")
     is_blocked = models.BooleanField(default=False)
+    is_central = models.BooleanField(default=False, help_text="The platform's own stock, kept at the central hub (its orders ship from the hub)")
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
     

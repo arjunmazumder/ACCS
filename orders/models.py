@@ -72,10 +72,16 @@ class Order(models.Model):
     pathao_recipient_zone_id = models.IntegerField(blank=True, null=True)
     pathao_recipient_area_id = models.IntegerField(blank=True, null=True)
 
-    pathao_consignment_id = models.CharField(max_length=100, blank=True, null=True)
-    pathao_tracking_code = models.CharField(max_length=100, blank=True, null=True)
-    pathao_delivery_fee = models.DecimalField(max_digits=10, decimal_places=2, default=0.00)
-    pathao_order_status = models.CharField(max_length=50, blank=True, null=True)
+    # Courier (Pathao or Steadfast) — filled when the order is dispatched
+    courier = models.CharField(max_length=20, choices=(('PATHAO', 'Pathao'), ('STEADFAST', 'Steadfast')), blank=True, null=True, db_index=True)
+    dispatched_at = models.DateTimeField(blank=True, null=True)
+    handover = models.ForeignKey('couriers.CourierHandover', on_delete=models.SET_NULL, null=True, blank=True, related_name='orders')
+    handed_over_at = models.DateTimeField(blank=True, null=True)
+    courier_payment = models.ForeignKey('couriers.CourierPayment', on_delete=models.SET_NULL, null=True, blank=True, related_name='orders')
+    courier_consignment_id = models.CharField(max_length=100, blank=True, null=True)
+    courier_tracking_code = models.CharField(max_length=100, blank=True, null=True)
+    courier_fee = models.DecimalField(max_digits=10, decimal_places=2, default=0.00)
+    courier_status = models.CharField(max_length=50, blank=True, null=True)
     
     total_amount = models.DecimalField(max_digits=10, decimal_places=2, default=0.00)
     total_delivery_charge = models.DecimalField(max_digits=10, decimal_places=2, default=0.00)
@@ -97,6 +103,9 @@ class Order(models.Model):
     coupon_code = models.CharField(max_length=40, blank=True, null=True)
     discount_amount = models.DecimalField(max_digits=10, decimal_places=2, default=0.00)
     customer_note = models.TextField(blank=True, null=True)
+    # Items cancelled after checkout
+    item_refund = models.DecimalField(max_digits=10, decimal_places=2, default=0.00, help_text="Owed back to a customer who paid online, for cancelled items")
+    discount_withheld = models.DecimalField(max_digits=10, decimal_places=2, default=0.00, help_text="Coupon amount that no longer fits the reduced total")
     
     # Return & Restock Inventory Tracking
     is_restocked = models.BooleanField(default=False, help_text="True if returned/cancelled items have been restocked to inventory")
@@ -201,6 +210,13 @@ class OrderItem(models.Model):
     quantity = models.PositiveIntegerField()
     unit_price = models.DecimalField(max_digits=10, decimal_places=2)
     
+    # Hub collection. `quantity` is what will actually be sent: cancelling units lowers it, so totals,
+    # commission, labels and reports follow. Originally ordered = quantity + cancelled_qty.
+    collected_qty = models.PositiveIntegerField(default=0, help_text="Units that reached the central hub")
+    cancelled_qty = models.PositiveIntegerField(default=0, help_text="Units the vendor could not supply")
+    cancelled_restocked_qty = models.PositiveIntegerField(default=0, help_text="Cancelled units put back in stock")
+    cancel_reason = models.CharField(max_length=30, blank=True, default='')
+
     # Optional VendorOrder connection if we link OrderItem to VendorOrder directly
     vendor_order = models.ForeignKey('VendorOrder', on_delete=models.SET_NULL, null=True, blank=True, related_name='vendor_order_items')
 
@@ -226,6 +242,8 @@ class VendorOrder(models.Model):
     delivery_charge = models.DecimalField(max_digits=10, decimal_places=2, default=0.00)
     
     # Return & Restock Tracking for Vendor Order
+    # Multi-vendor (central hub) orders: when this shop's items reached the hub
+    hub_received_at = models.DateTimeField(null=True, blank=True)
     is_restocked = models.BooleanField(default=False, help_text="True if returned items have been restocked to shop inventory")
     restocked_at = models.DateTimeField(null=True, blank=True)
 

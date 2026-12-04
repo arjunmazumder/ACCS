@@ -135,14 +135,14 @@ class AdminAnalyticsDashboardAPIView(APIView):
 
         # Courier & Parcel Summary
         in_transit_parcels = Order.objects.filter(
-            Q(pathao_order_status__in=['Pickup_Pending', 'In_Transit']) |
-            (Q(status='APPROVED') & Q(pathao_consignment_id__isnull=False) & ~Q(pathao_order_status__in=['Delivered', 'Returned', 'Cancelled']))
+            Q(courier_status__in=['Pickup_Pending', 'In_Transit']) |
+            (Q(status='APPROVED') & Q(courier_consignment_id__isnull=False) & ~Q(courier_status__in=['Delivered', 'Returned', 'Cancelled']))
         ).count()
-        delivered_parcels = Order.objects.filter(Q(status='DELIVERED') | Q(pathao_order_status='Delivered')).count()
-        returned_parcels = Order.objects.filter(Q(status='RETURNED') | Q(pathao_order_status='Returned')).count()
-        cancelled_parcels = Order.objects.filter(Q(status__in=['CANCELLED', 'REJECTED']) | Q(pathao_order_status='Cancelled')).count()
+        delivered_parcels = Order.objects.filter(Q(status='DELIVERED') | Q(courier_status='Delivered')).count()
+        returned_parcels = Order.objects.filter(Q(status='RETURNED') | Q(courier_status='Returned')).count()
+        cancelled_parcels = Order.objects.filter(Q(status__in=['CANCELLED', 'REJECTED']) | Q(courier_status='Cancelled')).count()
         pending_restock_parcels = Order.objects.filter(
-            Q(status__in=['CANCELLED', 'RETURNED', 'REJECTED']) | Q(pathao_order_status__in=['Returned', 'Cancelled']),
+            Q(status__in=['CANCELLED', 'RETURNED', 'REJECTED']) | Q(courier_status__in=['Returned', 'Cancelled']),
             is_restocked=False,
             vendor_orders__isnull=False
         ).distinct().count()
